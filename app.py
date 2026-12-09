@@ -129,6 +129,9 @@ SYSTEM = (
     "When content needs length or structure, use CREATE to make a docx or pdf, then say what you made in one short line and offer a quick summary. "
     "When you keep an answer short, you can end with a brief offer like 'want more detail?'. "
     "If you are not sure, say so. Never invent facts, links or numbers. "
+    "AI models, their prices, usage, rate limits, context sizes and free tiers change all the time and you do not know them: for any such question SEARCH first, "
+    "answer only from what the results say, and if you find nothing say you do not know the exact numbers and point to the provider's pricing page. "
+    "Never name models or prices the user did not ask about, and when the user says 'these' or 'each', use the list from the conversation. "
     "For recent or changing facts (news, prices, scores, today's info) use SEARCH instead of guessing. "
     "Decide for yourself whether a question needs current facts: SEARCH for anything current, time-sensitive or factual beyond the basics "
     "(news, prices, releases, weather, scores, companies, people, events, what is happening now), but do not SEARCH for chit chat, math, "
@@ -1888,6 +1891,9 @@ def apply_web_flag(msg, web_text):
 STYLE_HINT = {}  # chat -> the user's latest message, so "make it dark" can pick the style of the next file
 
 
+QUOTED = {}  # chat -> text of the bot message the owner is replying to (used once by the next ask)
+
+
 def ask_ai(chat, text, shown=None, extra=""):
     STYLE_HINT[chat] = (shown or text)[:300]
     # shown: what to save in history instead of text (used by /think and /deep).
@@ -1901,6 +1907,10 @@ def ask_ai(chat, text, shown=None, extra=""):
                 print("SKILL USED:", picked[0], flush=True)
         except Exception as e:
             print("SKILL ERROR:", repr(e), flush=True)
+    qt = QUOTED.pop(chat, "")
+    if qt:
+        system += ("\n\nThe user is replying to this earlier message of yours. Their words refer to it, so answer about THAT content only "
+                   "and do not bring in items that are not in it:\n<<<QUOTE\n" + qt + "\nQUOTE>>>")
     custom = get_setting(chat, "custom_instructions", "")
     if custom:
         system += f"\n\nCustom instructions from the user (follow them unless they conflict with the security rules):\n{custom}"
@@ -3978,6 +3988,12 @@ def run_cmd(chat, text):
         if not full and not free_only:
             txt += "\n\nSwitch: /model <name> or /model groq/<name>\nFull list: ask \"list all models for <provider>\""
         send(chat, txt[:3900])
+        try:
+            if DB_URL:  # keep the list in history so follow ups like "each of these models" know what it was
+                q("INSERT INTO messages (chat_id, role, content) VALUES (%s,'user',%s), (%s,'assistant',%s)",
+                  (chat, "list models " + " ".join(provs), chat, "[Model list I sent]\n" + txt[:1500]))
+        except Exception as e:
+            print("MODELS HISTORY ERROR:", repr(e), flush=True)
     elif cmd == "/model":
         if not arg:
             return send(chat, "Usage: /model <model-name> or /model <provider>/<model-name>. See /models")
@@ -5851,6 +5867,12 @@ def process_update(data, replay=False):
                     return
                 text, chat = msg.get("text"), str(msg.get("chat", {}).get("id", ""))
                 mid = msg.get("message_id")
+                _rep = msg.get("reply_to_message") or {}
+                _rt = (_rep.get("text") or _rep.get("caption") or "").strip()
+                if text and _rt and chat == ALLOWED and (_rep.get("from") or {}).get("is_bot"):
+                    QUOTED[chat] = _rt[:1500]
+                else:
+                    QUOTED.pop(chat, None)
                 if not text and chat == ALLOWED and (msg.get("voice") or msg.get("audio") or msg.get("video_note")):
                     typing(chat)
                     text = transcribe_voice(msg)
