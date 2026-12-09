@@ -470,8 +470,8 @@ class TestRichDiagrams(Harness):
         orig = app.requests
         app.requests = types.SimpleNamespace(post=lambda url, data=None, files=None, timeout=0: posts.append(url.rsplit("/", 1)[1]) or R())
         try:
-            self.assertTrue(app.send_photo_bytes("c1", _png(), "cap", full_size=True))
-            self.assertTrue(app.send_photo_bytes("c1", _png(), "cap"))
+            self.assertTrue(app.send_photo_bytes("c1", _png(2400, 1600), "cap", full_size=True))
+            self.assertTrue(app.send_photo_bytes("c1", _png(2400, 1600), "cap"))
         finally:
             app.requests = orig
         self.assertEqual(posts, ["sendPhoto", "sendPhoto"])  # no extra PNG document
@@ -484,7 +484,7 @@ class TestRichDiagrams(Harness):
         posts.clear()
         app.requests = types.SimpleNamespace(post=lambda url, data=None, files=None, timeout=0: posts.append(url.rsplit("/", 1)[1]) or Bad())
         try:
-            self.assertTrue(app.send_photo_bytes("c1", _png(), "cap"))
+            self.assertTrue(app.send_photo_bytes("c1", _png(2400, 1600), "cap"))
         finally:
             app.requests = orig
         self.assertEqual(posts, ["sendPhoto", "sendDocument"])
@@ -835,6 +835,100 @@ class TestFreeFallback(unittest.TestCase):
         self.assertEqual(out, "ok")
         ors = [m for p, m in tried if p == "openrouter"]
         self.assertEqual(ors, app.OPENROUTER_FREE[:3])  # first two failed, the third answered
+
+
+
+class ResearchThenTest(unittest.TestCase):
+    def test_research_then_builds_follow_ups(self):
+        calls = []
+        o = (app.run_skill, app.skill_diagram, app.send_chat, app.send)
+        def fake_run(chat, name, req):
+            calls.append((name, req))
+            if name == "research":
+                app.RESEARCH_LAST[chat] = "# Solar\nPanels turn light into power."
+                return "brief sent"
+            return name + " sent"
+        app.run_skill = fake_run
+        app.skill_diagram = lambda chat, req: calls.append(("diagram", req)) or ""
+        app.send_chat = lambda chat, text: None
+        app.send = lambda chat, text: None
+        try:
+            self.assertTrue(app.research_then("1", "research how solar panels work, then make a pastel presentation from it and a flowchart of the process"))
+        finally:
+            app.run_skill, app.skill_diagram, app.send_chat, app.send = o
+        self.assertEqual([c[0] for c in calls], ["research", "slides", "diagram"])
+        self.assertIn("pastel presentation about how solar panels work", calls[1][1])
+        self.assertIn("Panels turn light", calls[1][1])
+
+    def test_plain_research_is_not_chained(self):
+        self.assertFalse(app.research_then("1", "research how solar panels work"))
+        self.assertFalse(app.research_then("1", "research solar panels, then tell me the cost"))
+
+    def test_wide_picture_goes_as_file(self):
+        import struct as st
+        png = b"\x89PNG\r\n\x1a\n" + st.pack(">I", 13) + b"IHDR" + st.pack(">II", 3000, 800) + b"\x08\x02\x00\x00\x00"
+        urls = []
+        class R:
+            def json(self): return {"ok": True}
+        o = app.requests.post
+        app.requests.post = lambda url, **kw: urls.append(url.rsplit("/", 1)[-1]) or R()
+        try:
+            self.assertTrue(app.send_photo_bytes("1", png, "x"))
+        finally:
+            app.requests.post = o
+        self.assertEqual(urls, ["sendDocument"])
+
+    def test_reminder_line(self):
+        for x in ["stretch", "to call mom", "that I should drink water", "take my meds"]:
+            r = app.reminder_line(x)
+            self.assertNotIn("Reminder:", r)
+            self.assertLess(len(r), 80)
+        self.assertIn("your meds", app.reminder_line("take my meds"))
+        self.assertIn("stretch", app.reminder_line("stretch"))
+
+    def test_reshape_diagram(self):
+        import struct as st
+        def png(w, h): return b"\x89PNG\r\n\x1a\n" + st.pack(">I", 13) + b"IHDR" + st.pack(">II", w, h) + b"\x08\x02\x00\x00\x00"
+        wide = png(4000, 600)
+        src = "flowchart LR\n A-->B"
+        s2, i2 = app.reshape_diagram(src, wide, render=lambda s: png(1200, 1000) if "TD" in s else None)
+        self.assertIn("flowchart TD", s2)
+        self.assertEqual(i2, png(1200, 1000))
+        s3, i3 = app.reshape_diagram(src, wide, render=lambda s: png(9000, 500))
+        self.assertEqual(s3, src)
+        ok = png(1200, 900)
+        self.assertEqual(app.reshape_diagram(src, ok, render=lambda s: 1/0)[0], src)
+        self.assertEqual(app.reshape_diagram("mindmap\n root", wide)[0], "mindmap\n root")
+
+    def test_diagram_intent_noun_first(self):
+        for p in ["diagram how a bill becomes law", "flowchart to show how tea is made", "mind map about machine learning"]:
+            self.assertTrue(app.diagram_intent(p), p)
+        for p in ["what is a flowchart", "make a pdf of the diagram", "diagram"]:
+            self.assertFalse(app.diagram_intent(p), p)
+
+    def test_regroup_diagram(self):
+        import struct as st
+        def png(w, h): return b"\x89PNG\r\n\x1a\n" + st.pack(">I", 13) + b"IHDR" + st.pack(">II", w, h) + b"\x08\x02\x00\x00\x00"
+        src = "flowchart TD\n A-->B"
+        good = "```mermaid\nflowchart TD\n subgraph X\n A-->B\n end\n```"
+        s2, i2 = app.regroup_diagram(src, png(300, 1500), ask=lambda m: good, render=lambda s: png(1200, 900))
+        self.assertIn("subgraph", s2)
+        s3, i3 = app.regroup_diagram(src, png(300, 1500), ask=lambda m: good, render=lambda s: png(200, 2000))
+        self.assertEqual(s3, src)
+        self.assertEqual(app.regroup_diagram(src, png(1200, 900), ask=lambda m: 1/0)[0], src)
+        self.assertEqual(app.regroup_diagram(src, png(300, 1500), ask=lambda m: 1/0)[0], src)
+
+    def test_split_diagram(self):
+        import struct as st
+        def png(w, h): return b"\x89PNG\r\n\x1a\n" + st.pack(">I", 13) + b"IHDR" + st.pack(">II", w, h) + b"\x08\x02\x00\x00\x00"
+        src = "flowchart TD\n A-->B"
+        two = "```mermaid\nflowchart TD\n A-->B\n```\n```mermaid\nflowchart TD\n C-->D\n```"
+        r = app.split_diagram(src, png(300, 1500), ask=lambda m: two, render=lambda s: png(1000, 800))
+        self.assertEqual(len(r), 2)
+        self.assertIsNone(app.split_diagram(src, png(300, 1500), ask=lambda m: two, render=lambda s: png(300, 1500)))
+        self.assertIsNone(app.split_diagram(src, png(300, 1500), ask=lambda m: "```mermaid\nflowchart TD\n A-->B\n```", render=lambda s: png(1000, 800)))
+        self.assertIsNone(app.split_diagram(src, png(1200, 900), ask=lambda m: two))
+        self.assertIsNone(app.split_diagram(src, png(300, 1500), ask=lambda m: 1/0))
 
 
 if __name__ == "__main__":
