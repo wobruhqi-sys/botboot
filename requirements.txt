@@ -1,0 +1,10 @@
+flask
+gunicorn
+requests
+psycopg2-binary
+reportlab
+python-docx
+python-pptx
+hyperbrowser
+pypdf
+imageio-ffmpeg
