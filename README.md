@@ -264,8 +264,8 @@ Set these in Render under **Environment** (or in a local `.env` you export, see 
 | `DEFAULT_EFFORT` | Reasoning effort at start: `low`, `medium`, `high` | `medium` |
 | `DEFAULT_TEMP` | Temperature at start, 0 to 2 | `1` |
 | `HISTORY_LIMIT` | How many recent messages the bot sends to the model | `12` |
-| `KEEP_DAYS` | How long chat history is kept | `30` |
-| `MAX_PER_CHAT` | Maximum stored messages per chat | `500` |
+| `KEEP_DAYS` | After this many days the bot offers to delete useless old messages (it always asks first, everything else is kept) | `30` |
+| `MAX_PER_CHAT` | Not used for deleting any more, all messages stay searchable | `unlimited` |
 | `MEM_MAX` | Maximum saved memories | `5000` |
 | `LEARN_MODEL` | Set to `1` to let a model decide what to remember (uses more tokens) | off |
 
