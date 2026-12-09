@@ -938,6 +938,57 @@ class ResearchThenTest(unittest.TestCase):
         self.assertIn("SEARCH first", app.SYSTEM)
         self.assertIn("Model list I sent", inspect.getsource(app.run_cmd))
 
+    def test_recall_and_cleanup_gate(self):
+        self.assertTrue(app.RECALL_RE.search("do you remember what I said about the trip"))
+        self.assertFalse(app.RECALL_RE.search("write a poem"))
+        self.assertEqual(app.recall_keywords("did I tell you about my Lisbon trip earlier"), ["lisbon", "trip"])
+        self.assertIsNone(app.useless_reason("user", "I live in Hyderabad"))
+        self.assertEqual(app.useless_reason("user", "ok"), "small talk")
+        self.assertEqual(app.useless_reason("assistant", "AI is not working right now"), "failed reply")
+        self.assertEqual(app.useless_reason("assistant", ""), "empty")
+        self.assertIsNone(app.useless_reason("assistant", "Here is your long meaningful answer about the plan"))
+        calls = []
+        old = app.q
+        def fake(sql, params=None, fetch=False):
+            calls.append(sql)
+            if sql.startswith("SELECT id, role, content FROM messages"):
+                return [(3, "user", "ok"), (2, "user", "Buy tickets for Friday"), (1, "user", "Buy tickets for Friday")]
+            return []
+        app.q = fake
+        try:
+            c = app.cleanup_candidates("123")
+            self.assertEqual([x[0] for x in c], [3, 1])
+            self.assertFalse(any(x.startswith("DELETE") for x in calls))
+            sent = []
+            _o = (app.send, app.get_setting, app.set_setting)
+            app.send = lambda chat, text, buttons=None: sent.append((text, buttons))
+            app.get_setting = lambda *a, **k: ""
+            app.set_setting = lambda *a, **k: None
+            app.cleanup_propose("123", True)
+            self.assertFalse(any(x.startswith("DELETE") for x in calls))
+            app.send, app.get_setting, app.set_setting = _o
+            self.assertTrue(sent and sent[0][1])
+        finally:
+            app.q = old
+        self.assertIn("/models", app.HELP)
+        self.assertIn("/ping", app.SLASH_KEEP)
+
+    def test_lists_parse(self):
+        P = app.parse_list_request
+        self.assertEqual(P("make a grocery list"), ("create", "grocery", []))
+        self.assertEqual(P("create a new packing list"), ("create", "packing", []))
+        self.assertEqual(P("add eggs and milk to my grocery list"), ("add", "grocery", ["eggs", "milk"]))
+        self.assertEqual(P("add eggs to grocery", ["grocery"]), ("add", "grocery", ["eggs"]))
+        self.assertIsNone(P("add eggs to grocery"))
+        self.assertEqual(P("show my packing list"), ("show", "packing", []))
+        self.assertEqual(P("remove eggs from grocery list"), ("remove", "grocery", ["eggs"]))
+        self.assertEqual(P("delete the grocery list"), ("delete", "grocery", []))
+        self.assertEqual(P("what lists do I have"), ("lists", "", []))
+        self.assertIsNone(P("add buy milk to my todo list"))
+        self.assertIsNone(P("show my todo list"))
+        self.assertIsNone(P("what is the capital of France"))
+        self.assertIn("lists", app.HELP.lower())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
