@@ -2807,6 +2807,53 @@ def run_skill(chat, name, request):
     return with_route(route, lambda: ask_ai(chat, request, extra=instr))
 
 
+RESEARCH_LAST = {}  # chat -> the last research brief text, so a "research ..., then make ..." request can build on it
+RESEARCH_THEN = re.compile(r"^(?P<topic>\s*(?:please\s+)?(?:research|investigate|deep dive)\b[^\n]*?)[,;]?\s+(?:and\s+)?(?:then|after that|afterwards)\s+(?P<rest>.+)$", re.I | re.S)
+RT_STYLE_WORDS = r"\b(pastel|minimal|minimalist|colou?rful|ocean|warm|keynote|forest|newspaper|classic|elegant|playful|bold|modern|vintage|neon|retro)\b"
+
+
+def research_then(chat, t):
+    """'research X, then make a presentation and a flowchart': run the research, then build each follow-up from the brief. Returns True if handled."""
+    m = RESEARCH_THEN.match(t)
+    if not m or len(t) > 600:
+        return False
+    rest = m.group("rest")
+    want = []
+    if re.search(r"\b(presentation|slides?|slide deck|deck|ppt|powerpoint)\b", rest, re.I):
+        want.append("slides")
+    if re.search(r"\bpdf\b", rest, re.I):
+        want.append("pdf")
+    if re.search(r"\b(word doc(?:ument)?|docx|document|report)\b", rest, re.I):
+        want.append("document")
+    if re.search(r"\b(flow ?chart|diagram|mind ?map|process map)\b", rest, re.I):
+        want.append("diagram")
+    if not want:
+        return False
+    topic = m.group("topic").strip()
+    clean = re.sub(r"^(?:please\s+)?(?:research|investigate|deep dive(?:\s+(?:into|on))?)\s+", "", topic, flags=re.I).strip() or topic
+    RESEARCH_LAST.pop(chat, None)
+    send_chat(chat, run_skill(chat, "research", topic))
+    brief = RESEARCH_LAST.pop(chat, "")
+    if not brief:
+        return True  # the research failed or came back as text only, nothing to build from
+    style = " ".join(dict.fromkeys(w.lower() for w in re.findall(RT_STYLE_WORDS, rest, re.I)))
+    base = f"Use only this research brief as the source material:\n{brief[:6000]}"
+    for kind in want:
+        try:
+            if kind == "diagram":
+                out = skill_diagram(chat, f"flowchart of the process: {clean}. Base it on this research:\n{brief[:3000]}")
+                if out:
+                    send_chat(chat, out)
+            else:
+                noun = {"slides": "presentation", "pdf": "PDF", "document": "Word document"}[kind]
+                out = run_skill(chat, kind, f"make a {style + ' ' if style else ''}{noun} about {clean}. {base}")
+                send_chat(chat, out)
+        except Exception as e:
+            print("RESEARCH FOLLOW-UP ERROR:", kind, repr(e), flush=True)
+            send(chat, f"I could not make the {kind} part. Ask me for it again in a message.")
+    return True
+
+
 def skill_research(chat, topic):
     # Plans a few searches, reads the results, then writes a cited brief and a styled Word report.
     raw = call_model([{"role": "system", "content": "Write 3 different short web search queries to research the topic. One per line, no numbering, no other text."},
@@ -2846,6 +2893,7 @@ def skill_research(chat, topic):
     except Exception as e:
         print("RESEARCH DOC ERROR:", repr(e), flush=True)
         return clean_chat(brief)[:3400]  # no file: the text is all the user can get
+    RESEARCH_LAST[chat] = brief
     q("INSERT INTO messages (chat_id, role, content) VALUES (%s,'user',%s), (%s,'assistant',%s)", (chat, topic, chat, f"[Sent a research brief: {os.path.basename(path)}]"))
     return f"Here is your research brief ({len(sources)} sources): {os.path.basename(path)}"
 
@@ -2880,7 +2928,7 @@ skill("data", "Turns a request into a CSV file", "general", r"\b(make|create|gen
 DIAGRAM_NOUN = (r"(diagram|flow ?chart|flow ?diagram|mind ?map|sequence diagram|er diagram|erd|class diagram|state diagram|"
                 r"gantt( chart)?|org(anization(al)?)? chart|swim ?lane|process map|architecture diagram|use case diagram|journey map|pie chart)")
 DIAGRAM_RE = re.compile(r"\b(draw|make|create|generate|build|show|sketch|design|plot|map out|update|change|modify|edit|add|redo|visuali[sz]e)\b[^\n]{0,60}?\b" + DIAGRAM_NOUN + r"\b"
-                        r"|^\s*(please\s+)?(draw|visuali[sz]e|sketch)\b|^\s*" + DIAGRAM_NOUN + r"\s+(of|for|showing|about)\b", re.I)
+                        r"|^\s*(please\s+)?(draw|visuali[sz]e|sketch)\b|^\s*" + DIAGRAM_NOUN + r"\s+(of|for|showing|about|how|that|to)\b", re.I)
 DIAGRAM_NOT = re.compile(r"\b(pdf|docx?|pptx?|slides?|presentation|word doc(ument)?|report|csv|file)\b", re.I)
 MERMAID_TYPES = ("flowchart", "graph", "sequencediagram", "classdiagram", "statediagram", "erdiagram", "journey", "gantt", "pie",
                  "mindmap", "timeline", "gitgraph", "quadrantchart", "requirementdiagram", "c4context", "sankey", "xychart", "block", "architecture", "kanban")
@@ -2901,7 +2949,7 @@ DIAGRAM_PROMPT = (
     "ER diagrams need typed attributes with PK and FK keys and labelled relationships. Class diagrams need fields, methods and labelled relationships. "
     "State diagrams need a choice or fork and a loop. Gantt needs sections with dependent tasks.\n"
     "- Prefer a wide layout: flowchart LR, or flowchart TD with parallel branches, so the picture is not a narrow strip. "
-    "Group related steps with subgraph blocks when that helps. Aim for a roughly 16 to 9 picture: LR for about 10 to 14 nodes, TD with side by side branches or subgraphs for more.\n"
+    "Group related steps with subgraph blocks when that helps. Aim for a picture close to 4 to 3 so it stays readable on a phone, never a very wide strip: use TD with 2 to 3 side by side branches or subgraphs, or LR with at most 5 or 6 boxes in a row (stack the rest in subgraphs).\n"
     "- Colour code node groups. In flowcharts, stateDiagram-v2 and classDiagram, define 3 to 5 classDef styles with soft fills and dark text and apply them "
     "with ::: or class lines, for example: classDef trigger fill:#fde68a,stroke:#b45309,color:#1f2937. "
     "Use different node shapes for different roles: ([\"stadium\"]) for start or end, {\"decision\"} for choices, [(\"store\")] for data. "
@@ -3004,13 +3052,19 @@ def render_mermaid(src):
 
 
 def send_photo_bytes(chat, data, caption="", full_size=False):
-    r = requests.post(f"{TG}/sendPhoto", data={"chat_id": chat, "caption": caption[:1000]},
-                      files={"photo": ("diagram.png", data, "image/png")}, timeout=60)
-    ok = False
+    ok, wide = False, False
     try:
-        ok = bool(r.json().get("ok"))
+        w, h = struct.unpack(">II", data[16:24])
+        wide = w > 2.3 * h  # a very wide picture is shrunk and cropped in the chat, so it goes as a full size file
     except Exception:
         pass
+    if not wide:
+        r = requests.post(f"{TG}/sendPhoto", data={"chat_id": chat, "caption": caption[:1000]},
+                          files={"photo": ("diagram.png", data, "image/png")}, timeout=60)
+        try:
+            ok = bool(r.json().get("ok"))
+        except Exception:
+            pass
     # full_size is kept for old callers and ignored: the interactive diagram.html now covers zooming, so no duplicate PNG file.
     if not ok:  # Telegram rejects very tall or wide photos, so send those as a file
         r = requests.post(f"{TG}/sendDocument", data={"chat_id": chat, "caption": caption[:1000]},
@@ -3422,6 +3476,86 @@ def send_diagram_html(chat, src, cap):
         return False
 
 
+def _png_ratio(data):
+    try:
+        w, h = struct.unpack(">II", data[16:24])
+        return w / float(h) if h else None
+    except Exception:
+        return None
+
+
+def reshape_diagram(src, img, render=None):
+    """If a flowchart came out as a very wide or very tall strip, try the other direction and keep the one closer to 4:3."""
+    import math
+    render = render or render_mermaid
+    r = _png_ratio(img) if img else None
+    m = re.search(r"^(\s*(?:flowchart|graph)\s+)(LR|RL|TD|TB|BT)\b", src, re.M)
+    if not r or not m or 0.6 < r < 1.9:
+        return src, img
+    new_dir = "TD" if r >= 1.9 else "LR"
+    if (new_dir == "TD" and m.group(2) in ("TD", "TB", "BT")) or (new_dir == "LR" and m.group(2) in ("LR", "RL")):
+        return src, img
+    src2 = src[:m.start(2)] + new_dir + src[m.end(2):]
+    try:
+        img2 = render(src2)
+    except Exception:
+        img2 = None
+    r2 = _png_ratio(img2) if img2 else None
+    if r2 and abs(math.log(r2 / 1.33)) < abs(math.log(r / 1.33)):
+        return src2, img2
+    return src, img
+
+
+def regroup_diagram(src, img, ask=None, render=None):
+    """Still a strip after flipping direction: ask the model once to regroup the same diagram into 2 to 3 side by side subgraphs."""
+    import math
+    render = render or render_mermaid
+    r = _png_ratio(img) if img else None
+    if not r or 0.55 < r < 2.0 or not re.search(r"^\s*(?:flowchart|graph)\b", src, re.M):
+        return src, img
+    msg = ("This Mermaid flowchart renders as a very " + ("wide" if r >= 2.0 else "tall") + " strip. Rewrite the SAME diagram with the same content, labels and colours, "
+           "but regroup the steps into 2 or 3 subgraph blocks that sit side by side, each holding a short chain of at most 5 boxes, so the picture is close to 4 to 3. "
+           "Use flowchart TD with the subgraphs linked by a few edges between them. Keep the title frontmatter, quote every label, no special characters in labels. "
+           "Reply with only the code block.\n\n```mermaid\n" + src + "\n```")
+    try:
+        out = (ask or (lambda m: call_model([{"role": "user", "content": m}], timeout=90)))(msg)
+        _, src2 = mermaid_clean("CAPTION: x\n" + (out or ""))
+        img2 = render(src2) if src2 else None
+    except Exception:
+        return src, img
+    r2 = _png_ratio(img2) if img2 else None
+    if r2 and abs(math.log(r2 / 1.33)) < abs(math.log(r / 1.33)):
+        return src2, img2
+    return src, img
+
+
+def split_diagram(src, img, ask=None, render=None):
+    """Last resort for a strip: ask for two shorter diagrams (part 1 and part 2). Returns [(src, img), (src, img)] or None."""
+    render = render or render_mermaid
+    r = _png_ratio(img) if img else None
+    if not r or 0.6 < r < 1.9 or not re.search(r"^\s*(?:flowchart|graph)\b", src, re.M):
+        return None
+    msg = ("This Mermaid flowchart is too long and renders as a strip. Split the SAME diagram into two shorter flowcharts, part 1 (first half of the process) and part 2 (second half), "
+           "each with at most 9 boxes, same colours and wording, each as its own mermaid code block, each with a title frontmatter ending in (1 of 2) or (2 of 2). "
+           "Part 2 should open with a box that continues from part 1. Quote every label, no special characters in labels. Reply with only the two code blocks.\n\n```mermaid\n" + src + "\n```")
+    try:
+        out = (ask or (lambda m: call_model([{"role": "user", "content": m}], timeout=90)))(msg)
+        blocks = re.findall(r"```mermaid\s*(.*?)```", out or "", re.S)
+        if len(blocks) != 2:
+            return None
+        res = []
+        for b in blocks:
+            _, s2 = mermaid_clean("CAPTION: x\n```mermaid\n" + b + "\n```")
+            i2 = render(s2) if s2 else None
+            r2 = _png_ratio(i2) if i2 else None
+            if not r2 or not (0.5 < r2 < 2.4):
+                return None
+            res.append((s2, i2))
+        return res
+    except Exception:
+        return None
+
+
 def skill_diagram(chat, request):
     typing(chat)
     step(chat, "drawing the diagram", 1, 3)
@@ -3444,12 +3578,24 @@ def skill_diagram(chat, request):
                        {"role": "user", "content": "That failed to render. Return a corrected, syntactically safe version in the same format. Keep the branches, colours and specific labels, but fix the syntax: quote every label, drop any special characters from labels, and use plain ASCII ids."}]
     if not src:
         return "I could not draw that one. Try describing it a bit differently."
+    parts = None
+    if img:
+        try:
+            src, img = reshape_diagram(src, img)
+            src, img = regroup_diagram(src, img)
+            parts = split_diagram(src, img)
+        except Exception as e:
+            print("RESHAPE ERROR:", repr(e), flush=True)
     LAST_DIAGRAM[chat] = src
     step(chat, "sending the diagram", 3, 3)
     # Every diagram gets the interactive diagram.html right after the photo (HTML_WANTED is no longer a gate).
     if img:
         try:
-            if send_photo_bytes(chat, img, cap or "Here is your diagram."):
+            if parts:
+                ok_parts = all(send_photo_bytes(chat, pi, f"{(cap or 'Diagram')[:200]} (part {n} of 2)" if n == 1 else f"Part {n} of 2") for n, (ps, pi) in enumerate(parts, 1))
+            else:
+                ok_parts = send_photo_bytes(chat, img, cap or "Here is your diagram.")
+            if ok_parts:
                 try:
                     if not send_diagram_html(chat, src, cap):
                         send_diagram_html(chat, src, cap)
@@ -4264,6 +4410,18 @@ def run_custom(chat, name, extra):
     return True
 
 
+def reminder_line(text):
+    """Casual reminder text from a template, no model call."""
+    import random as _r
+    t = (text or "").strip().rstrip(".!")
+    t = re.sub(r"^(to|that i should|i should|i need to|i have to)\s+", "", t, flags=re.I)
+    for a, b in ((r"\bmy\b", "your"), (r"\bme\b", "you"), (r"\bmyself\b", "yourself")):
+        t = re.sub(a, b, t, flags=re.I)
+    if not t:
+        return "hey, this is your reminder"
+    return _r.choice(["yo, time to {t}", "hey, time to {t}", "heads up, time to {t}", "psst, don't forget to {t}"]).format(t=t)
+
+
 def fire_item(i, chat, kind, text, mode):
     try:
         if chat != ALLOWED:
@@ -4274,7 +4432,7 @@ def fire_item(i, chat, kind, text, mode):
                 reply = ask_ai(chat, f"Scheduled task set earlier by the owner. Do it now and reply with the result: {text}", shown=f"(scheduled) {text}")
             send_chat(chat, "🗓 " + reply)
         else:
-            send(chat, "⏰ Reminder: " + text)
+            send(chat, reminder_line(text))
     except Exception as e:
         print("SCHEDULE FIRE ERROR:", i, repr(e), flush=True)
 
@@ -4985,7 +5143,8 @@ def plain_route(chat, text):
     if body:
         try:
             r = safe_calc(body)
-            send(chat, f"{body} = {round(r, 10) if isinstance(r, float) else r}")
+            shown = (int(r) if r == int(r) else round(r, 10)) if isinstance(r, float) and abs(r) < 1e15 else r
+            send(chat, f"{shown}" if re.search(r"%|percent", t, re.I) else f"{body} = {shown}")
             return True
         except Exception:
             pass
@@ -5006,6 +5165,8 @@ def plain_route(chat, text):
         send_chat(chat, summarize_with(YT_PROMPT if re.search(r"(?:youtube\.com|youtu\.be)/", url) else READ_PROMPT, page))
         return True
     sk = _plain_skill(t)
+    if sk == "research" and research_then(chat, t):
+        return True
     if sk:
         send_chat(chat, run_skill(chat, sk, t))
         return True
