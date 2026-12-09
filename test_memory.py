@@ -44,7 +44,7 @@ class T(unittest.TestCase):
 
     def test_junk(self):
         for j in ["2hy", "sdfgh", "aaaa", "!!", "w2y", "qwrtp"]: self.assertTrue(app.is_junk(j), j)
-        for r in ["why", "56", "ok", "hi", "yes", "Paris", "2 pm tomorrow", "call mom", "👍", "/start", "I like tea", "hmm", "brb", "pls"]:
+        for r in ["why", "56", "ok", "hi", "yes", "Hyderabad", "2 pm tomorrow", "call mom", "👍", "/start", "I like tea", "hmm", "brb", "pls"]:
             self.assertFalse(app.is_junk(r), r)
 
     def test_remember_and_skip(self):
@@ -65,10 +65,10 @@ class T(unittest.TestCase):
         n = len(self.db.msgs); app.ask_ai("123", "2hy"); self.assertEqual(len(self.db.msgs), n)
 
     def test_summarize_expiring(self):
-        rows = [("123", i, "user" if i % 2 else "assistant", f"line {i} about my Pune trip plan") for i in range(20)]
+        rows = [(i, "user" if i % 2 else "assistant", f"line {i} about my Pune trip plan") for i in range(20)]
         base = self.db.q
         def q(sql, args=(), fetch=False):
-            if "row_number()" in " ".join(sql.split()).lower(): return rows
+            if "id>%s" in " ".join(sql.split()).lower(): return rows
             return base(sql, args, fetch)
         app.q = q
         app.call_model = lambda msgs, timeout=30: "Is planning a Pune trip.\nWants a plan soon."
@@ -76,10 +76,10 @@ class T(unittest.TestCase):
         self.assertEqual([m[2] for m in self.db.mem], ["summary", "summary"])
 
     def test_commands(self):
-        self.db.mem += [(1, "123", "chat", "tea is great"), (2, "123", "fact", "Lives in Paris")]; self.db.n = 2
-        app.q = lambda sql, args=(), fetch=False: ([(1, "chat", "tea is great"), (2, "fact", "Lives in Paris")] if "select id, kind, content" in " ".join(sql.split()).lower() else [] if fetch else None)
-        app.handle_command("123", "/memory show"); self.assertIn("#2 (fact) Lives in Paris", self.sent[-1])
-        app.handle_command("123", "/memory search paris"); self.assertIn("#2", self.sent[-1]); self.assertNotIn("#1", self.sent[-1])
+        self.db.mem += [(1, "123", "chat", "tea is great"), (2, "123", "fact", "Lives in Hyderabad")]; self.db.n = 2
+        app.q = lambda sql, args=(), fetch=False: ([(1, "chat", "tea is great"), (2, "fact", "Lives in Hyderabad")] if "select id, kind, content" in " ".join(sql.split()).lower() else [] if fetch else None)
+        app.handle_command("123", "/memory show"); self.assertIn("#2 (fact) Lives in Hyderabad", self.sent[-1])
+        app.handle_command("123", "/memory search hyderabad"); self.assertIn("#2", self.sent[-1]); self.assertNotIn("#1", self.sent[-1])
 
 if __name__ == "__main__":
     unittest.main()
