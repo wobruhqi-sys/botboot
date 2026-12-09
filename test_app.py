@@ -930,6 +930,14 @@ class ResearchThenTest(unittest.TestCase):
         self.assertIsNone(app.split_diagram(src, png(1200, 900), ask=lambda m: two))
         self.assertIsNone(app.split_diagram(src, png(300, 1500), ask=lambda m: 1/0))
 
+    def test_quote_and_models_history(self):
+        import inspect
+        src = inspect.getsource(app.ask_ai)
+        self.assertIn("QUOTED.pop", src)
+        self.assertIsInstance(app.QUOTED, dict)
+        self.assertIn("SEARCH first", app.SYSTEM)
+        self.assertIn("Model list I sent", inspect.getsource(app.run_cmd))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
