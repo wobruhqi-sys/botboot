@@ -4,8 +4,6 @@ A personal AI assistant that lives in your own Telegram chat. You talk to it in 
 
 Everything is in one file (`app.py`, a small Flask web app). It stores data in a Postgres database and runs on any host that can run Python. This guide uses Neon (database) and Render (hosting) because both have free plans.
 
-**See it in action:** [watch the 18 second demo](demo.mp4) (download or click to play).
-
 If you would rather have an AI assistant walk you through the setup, jump to [Set it up by asking your AI assistant](#set-it-up-by-asking-your-ai-assistant).
 
 ---
